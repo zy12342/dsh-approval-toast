@@ -3,8 +3,10 @@
 ## What this plugin touches
 
 - **Registry (current user only):** registers the `dshnotify://` URL protocol and an `AppUserModelId` (`DSH.Notify`) under `HKCU\Software\Classes`. No administrator rights, no machine-wide changes.
-- **Local HTTP:** a small server bound to `127.0.0.1` on a random port. It only serves `/decision`; every request must carry a one-time token and matching request id generated for one pending approval.
+- **Local HTTP:** a small server bound to `127.0.0.1` on a random port. It serves `/decision` (one-time token + matching request id for a pending approval) and `/open` (one-time token that asks the DSH UI to open a session).
+- **Web UI route:** registers the same-origin plugin route `/desktop-notify/api` (active-conversation reporter + question deep links). The page only sends the session id and a focus flag; nothing is sent anywhere.
 - **Processes:** starts Windows PowerShell 5.1 to display and remove toast notifications (`toast.ps1`), and when a notification button is clicked the registered protocol handler runs `decision.ps1`.
+- **Local debug log:** appends session ids and toast decisions to `%TEMP%\dsh-notify.log` (no message content or personal data); safe to delete at any time.
 - **No** outbound network requests, no telemetry, no dependencies, no install scripts.
 
 ## Trust boundaries

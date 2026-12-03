@@ -6,11 +6,11 @@
  * HTTP endpoint owned by this plugin and settles the approval without bringing
  * DSH to the foreground.
  *
- * Toasts are suppressed only for the conversation currently visible in the
- * foreground window: that session already shows the in-app prompt. Toasts for
- * other conversations still appear, so parallel sessions are not missed. If
- * the toast path cannot answer (foreground skip, missing port, spawn failure)
- * the in-app dialog is composed as the fallback.
+ * The active conversation is reported by the client reporter (composer dock),
+ * not guessed from the window title. While DSH is focused on that session the
+ * toast is skipped because the in-app prompt is already visible; other sessions
+ * still notify, including when DSH is not focused. If the toast path cannot
+ * answer, the in-app dialog is composed as the fallback.
  * The two prompts are deliberately NOT shown at the same time: the browser
  * approval panel can only dismiss itself through its own answer or through the
  * tool call's AbortSignal, so answering from the toast while that panel is open
@@ -21,10 +21,12 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+export const inject = ['webServer']
 
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
@@ -38,6 +40,74 @@ const LOGO_PATH = join(PLUGIN_DIR, 'assets', 'icon.png')
 const LOGO_ICO = join(PLUGIN_DIR, 'assets', 'icon.ico')
 const HERO_PATH = join(PLUGIN_DIR, 'assets', 'hero.jpg')
 const APPROVAL_TIMEOUT_MS = 60000
+const ACTIVE_SESSION_FRESH_MS = 5 * 60 * 1000
+
+// Reported by the client reporter (composer dock) so we never have to guess the
+// active conversation from the window title. Empty/false means "unknown", which
+// deliberately falls back to showing notifications.
+let activeSessionId = ''
+let activeSessionFocused = false
+let activeSessionAt = 0
+
+const OPEN_TOKEN_MS = 10 * 60 * 1000
+const openTokens = new Map()
+const sseClients = new Set()
+
+function cleanExpiredOpenTokens() {
+  const now = Date.now()
+  for (const [token, entry] of openTokens) {
+    if (!entry || entry.expiresAt <= now) openTokens.delete(token)
+  }
+}
+
+function broadcastOpenSession(sessionId) {
+  const payload = 'data: ' + JSON.stringify({ type: 'open-session', sessionId: String(sessionId) }) + '\n\n'
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(payload)
+    } catch (_) {
+      sseClients.delete(client)
+    }
+  }
+}
+
+function isActiveConversation(sessionId) {
+  if (!sessionId || !activeSessionId || !activeSessionFocused) return false
+  if (Date.now() - activeSessionAt > ACTIVE_SESSION_FRESH_MS) return false
+  return String(sessionId) === String(activeSessionId)
+}
+
+function logHost(message) {
+  try {
+    appendFileSync(join(tmpdir(), 'dsh-notify.log'), '[' + new Date().toISOString() + '] host ' + message + '\n', 'utf8')
+  } catch (_) {
+    /* logging is best-effort */
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > 64 * 1024) {
+        reject(new Error('body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+  })
+}
 const TOAST_GAP_MS = 3000
 const TOAST_APPROVAL_WAIT_MS = 60000
 const TOAST_ADVANCE_GAP_MS = 600
@@ -240,12 +310,13 @@ function registerProtocol() {
   }
 }
 
-function showToast({ title, body, allowUri, denyUri, tag, hero, sessionTitle, approval }) {
+function showToast({ title, body, allowUri, denyUri, openUri, tag, hero, sessionTitle, approval }) {
   const args = ['-Title', title || '', '-Body', body, '-Tag', tag || 'dsh']
   if (hero) args.push('-HeroPath', HERO_PATH)
   if (sessionTitle) args.push('-SessionTitle', sessionTitle)
   if (approval) args.push('-Approval')
   if (allowUri && denyUri) args.push('-AllowUri', allowUri, '-DenyUri', denyUri)
+  if (openUri) args.push('-OpenUri', openUri)
   return showToastProcess(args).then((code) => {
     return code === 0
   })
@@ -344,15 +415,106 @@ function approvalBody(req) {
 export const name = 'desktop-notify'
 
 export function apply(ctx) {
+  try {
+    ctx.effect(
+      () =>
+        ctx.webServer.register({
+          kind: 'prefix',
+          path: '/desktop-notify/api',
+          handler: async (req, res) => {
+            try {
+              const url = new URL(req.url || '/', 'http://desktop-notify.internal')
+              const send = (status, value) => {
+                res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+                res.end(JSON.stringify(value))
+              }
+              if (url.pathname.endsWith('/active') && req.method === 'POST') {
+                const body = await readJsonBody(req)
+                activeSessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+                activeSessionFocused = body.focused === true
+                activeSessionAt = Date.now()
+                send(200, { ok: true })
+                return
+              }
+              if (url.pathname.endsWith('/events') && req.method === 'GET') {
+                res.writeHead(200, {
+                  'content-type': 'text/event-stream; charset=utf-8',
+                  'cache-control': 'no-cache, no-transform',
+                  connection: 'keep-alive',
+                })
+                res.write('retry: 3000\n\n')
+                sseClients.add(res)
+                const ping = setInterval(() => {
+                  try {
+                    res.write(': ping\n\n')
+                  } catch (_) {
+                    /* ignore */
+                  }
+                }, 25000)
+                const cleanup = () => {
+                  clearInterval(ping)
+                  sseClients.delete(res)
+                }
+                req.on('close', cleanup)
+                res.on('close', cleanup)
+                return
+              }
+              if (url.pathname.endsWith('/active') && req.method === 'GET') {
+                send(200, { ok: true, sessionId: activeSessionId, focused: activeSessionFocused, updatedAt: activeSessionAt })
+                return
+              }
+              send(404, { ok: false, error: 'not found' })
+            } catch (error) {
+              try {
+                res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+                res.end(JSON.stringify({ ok: false, error: String(error && error.message ? error.message : error) }))
+              } catch (_) {
+                /* ignore */
+              }
+            }
+          },
+        }),
+      'desktop-notify: active-session route',
+    )
+  } catch (error) {
+    try {
+      ctx.logger?.warn?.('desktop-notify active-session route failed: ' + String(error && error.message ? error.message : error))
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
   const pending = new Map()
   let port = 0
   let listening
   let disposed = false
   const runningAgents = new Set()
 
+
+
+
+
+
+
+
+
   const server = createServer((request, response) => {
     try {
       const url = new URL(request.url || '/', 'http://127.0.0.1')
+      if (url.pathname === '/open') {
+        const token = url.searchParams.get('token') || ''
+        const entry = openTokens.get(token)
+        if (!entry || entry.expiresAt <= Date.now()) {
+          response.writeHead(410, { 'content-type': 'text/plain; charset=utf-8' })
+          response.end('expired')
+          return
+        }
+        openTokens.delete(token)
+        broadcastOpenSession(entry.sessionId)
+        response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('ok')
+        return
+      }
       if (url.pathname !== '/decision') {
         response.writeHead(404)
         response.end()
@@ -401,6 +563,40 @@ export function apply(ctx) {
   } catch {
     port = 0
     listening = Promise.resolve(0)
+  }
+
+  function questionText(request) {
+    const questions = Array.isArray(request?.questions) ? request.questions : []
+    const first = questions[0] || {}
+    const raw = first.question ?? first.prompt ?? first.text ?? first.title ?? ''
+    if (typeof raw === 'string' && raw.trim()) return truncate(raw.trim(), 160)
+    if (questions.length > 1) return '共有 ' + questions.length + ' 个问题需要回答'
+    return 'DSH 在等你回答一个问题'
+  }
+
+  function notifyQuestion(request) {
+    try {
+      const sessionId = request?.agent?.session?.header?.id
+      if (!sessionId || isActiveConversation(sessionId)) return
+      cleanExpiredOpenTokens()
+      const token = randomBytes(16).toString('hex')
+      openTokens.set(token, { sessionId, expiresAt: Date.now() + OPEN_TOKEN_MS })
+      listening.then((readyPort) => {
+        if (!readyPort || disposed) {
+          openTokens.delete(token)
+          return
+        }
+        showToast({
+          title: 'DSH 需要你回答',
+          body: questionText(request),
+          tag: 'question-' + randomBytes(4).toString('hex'),
+          sessionTitle: sessionLabel(request?.agent),
+          openUri: `dshnotify://open?port=${readyPort}&token=${token}`,
+        })
+      })
+    } catch {
+      /* best effort */
+    }
   }
 
   function notifyApproval(req) {
@@ -474,7 +670,15 @@ export function apply(ctx) {
   ctx.on(
     'approval/request',
     async (req, next) => {
-      if (isSubagentSession(req?.agent)) return await next()
+      try {
+        const requestSession = req?.agent?.session?.header?.id
+        const active = isActiveConversation(requestSession)
+        logHost('approval decision request=' + String(requestSession) + ' active=' + String(activeSessionId) + ' focused=' + String(activeSessionFocused) + ' action=' + (active ? 'in-app' : 'toast'))
+        if (isSubagentSession(req?.agent)) return await next()
+        if (active) return await next()
+      } catch {
+        /* fall through to toast path */
+      }
       const note = notifyApproval(req)
       let outcome = null
       try {
@@ -484,6 +688,19 @@ export function apply(ctx) {
       }
       if (outcome) {
         return outcome
+      }
+      return await next()
+    },
+    { prepend: true },
+  )
+
+  ctx.on(
+    'user-questions/request',
+    async (request, next) => {
+      try {
+        if (!isSubagentSession(request?.agent)) notifyQuestion(request)
+      } catch {
+        /* never block the question flow */
       }
       return await next()
     },
@@ -501,6 +718,7 @@ export function apply(ctx) {
       if (payload.status === 'idle') {
         const wasRunning = runningAgents.delete(agent)
         if (!wasRunning || isSubagentSession(agent)) return
+        if (isActiveConversation(agent?.session?.header?.id)) return
         const label = sessionLabel(agent)
         showToast({
           title: 'DSH 任务完成',
@@ -517,6 +735,7 @@ export function apply(ctx) {
   ctx.on('agent/error', (payload) => {
     try {
       if (isSubagentSession(payload?.agent)) return
+      if (isActiveConversation(payload?.agent?.session?.header?.id)) return
       const message = payload?.error?.message ?? payload?.error ?? '未知错误'
       showToast({
         title: 'DSH 出错了',

@@ -1,7 +1,7 @@
 {
   "name": "dsh-approval-toast",
-  "version": "1.0.3",
-  "description": "Windows toast notifications for DeepSeek Harness approvals: approve or reject from the notification while DSH is in the background, with an in-app fallback; plus turn completion and error notifications.",
+  "version": "1.0.4",
+  "description": "Windows desktop notifications for DeepSeek Harness: approve or reject an approval request straight from a toast notification while DSH is in the background; question alerts with a go-to button; turn completion and error notices; subagent sessions stay silent.",
   "type": "module",
   "main": "index.js",
   "icon": "assets/icon.png",
@@ -13,9 +13,15 @@
     "deepseek-harness",
     "cordis",
     "approval",
+    "approval-notification",
+    "desktop-notification",
     "notification",
     "toast",
-    "windows"
+    "toast-notification",
+    "windows",
+    "winrt",
+    "question-alerts",
+    "subagent"
   ],
   "engines": {
     "node": ">=18",

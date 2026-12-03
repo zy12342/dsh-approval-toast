@@ -1,9 +1,4 @@
 
-## Screenshots
-
-![Approval toast](assets/screenshots/approval.png)
-
-![Question toast](assets/screenshots/question.png)
 ﻿# dsh-approval-toast
 
 DeepSeek Harness（DSH）的 Windows 桌面通知插件：审批请求可以直接在通知上点「允许一次 / 拒绝」，不用切回 DSH。
@@ -11,6 +6,23 @@ DeepSeek Harness（DSH）的 Windows 桌面通知插件：审批请求可以直�
 A Windows toast plugin for DeepSeek Harness: approve or reject a pending tool approval straight from the notification.
 
 Windows only · DSH 0.2.1+ · 零依赖
+
+## Screenshots
+
+![Screenshot: approval toast with Allow once / Deny buttons](assets/screenshots/approval.png)
+
+![Screenshot: question toast with a go-to button](assets/screenshots/question.png)
+
+## Quick answer
+
+**Desktop notifications for DeepSeek Harness approvals.** Keep DSH in the background and a Windows toast appears when a tool call needs permission — click **Allow once** or **Deny** in the notification, no app switch. It also sends **question alerts** with a *go to* button, **turn completion** and **error** notices, and stays silent for subagent sessions.
+
+## When to use it
+
+- You want to **approve or reject DSH requests from a Windows notification** instead of switching back to the app.
+- You run long tasks in the background and want **completion / error notifications**.
+- You want a **question alert** when the agent asks something in another conversation, with one click to jump there.
+- 中文：想不切回 DSH 就**在通知上直接审批**；长任务完成 / 出错想要**桌面通知**；别的对话有**提问提醒**并一键跳过去。
 
 ## 功能
 
@@ -63,6 +75,27 @@ dsh plugin --profile <profile> add dsh-approval-toast
 - 仅 Windows；其他系统不会弹通知，审批会自动回落应用内
 - 通知横幅能显示几行由 Windows 决定；专注助手 / 免打扰可能拦截通知
 - 点击通知按钮会拉起一次 PowerShell，约 0.5~1 秒延迟
+
+## FAQ
+
+**How do I approve a DeepSeek Harness request from a Windows notification?**
+Install and enable the plugin, start a task that needs approval while DSH is in the background, and a Windows toast appears with **Allow once / Deny**. Clicking either answers the request immediately.
+
+**Which notifications does it send?**
+Approval requests, question alerts, task completion and errors. Subagent sessions never notify, and the conversation you are actively looking at stays in-app.
+
+**Does it work outside Windows?**
+No. On other systems the approval falls back to the in-app dialog and no toast is shown.
+
+**Is anything sent over the network?**
+No: zero dependencies, no telemetry. It registers a local `dshnotify://` protocol and a loopback-only HTTP endpoint that only accepts one-time tokens.
+
+## 常见问题（中文）
+
+- **怎么在 Windows 通知上审批？** DSH 在后台时，需要授权的工具调用会弹通知，点「允许一次 / 拒绝」即可，无需切回 DSH。
+- **会提醒哪些事情？** 审批请求、提问提醒（可点「去处理」跳转到提问所在对话）、任务完成、出错；子代理会话不提醒，当前正在看的对话走应用内。
+- **其他系统能用吗？** 仅 Windows 10 / 11；其他系统审批回落到应用内。
+- **会不会上传数据？** 不会：零依赖、无遥测，只注册本地协议和 127.0.0.1 的一次性 token 接口。
 
 ## License
 

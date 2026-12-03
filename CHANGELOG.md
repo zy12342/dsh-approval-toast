@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 — 2026-11-08
+
+- 补齐公开包缺失的 host 侧逻辑：「前台不打扰」改为按会话 id 判断（1.0.1–1.0.3 公开包里该逻辑没有随包发布，导致当前对话在前台时仍会弹通知）。
+- 修复「提问提醒」：Agent 提问时真正发送「DSH 需要你回答」通知，并让「去处理」按钮跳转到提问所在对话。
+- 公开包 `index.js` 与开发版对齐（仅通知图标仍用发布包原有紫色图标）；用户侧行为与 README 描述一致。
+- 文档 / 市场元数据：市场条目描述补「approval notification / desktop notification / question alert / 桌面通知」等检索词，README 新增 Quick answer / FAQ / 中文常见问题，`package.json` 的 description 与 keywords 同步扩充。
+
 ## 1.0.3 — 2026-10-30
 
 - 审批通知优先显示，不再被完成/出错通知延后。
