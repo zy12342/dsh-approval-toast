@@ -40,7 +40,7 @@ const LOGO_PATH = join(PLUGIN_DIR, 'assets', 'icon.png')
 const LOGO_ICO = join(PLUGIN_DIR, 'assets', 'icon.ico')
 const HERO_PATH = join(PLUGIN_DIR, 'assets', 'hero.jpg')
 const APPROVAL_TIMEOUT_MS = 60000
-const ACTIVE_SESSION_FRESH_MS = 5 * 60 * 1000
+const ACTIVE_SESSION_FRESH_MS = 60 * 1000
 
 // Reported by the client reporter (composer dock) so we never have to guess the
 // active conversation from the window title. Empty/false means "unknown", which
@@ -273,7 +273,7 @@ function infoKey(args) {
 }
 
 function pumpInfoQueue() {
-  if (infoRunning || highPriorityActive > 0 || infoQueue.length === 0) return
+  if (infoRunning || infoQueue.length === 0) return
   infoRunning = true
   const item = infoQueue.shift()
   infoKeys.delete(item.key)
@@ -296,7 +296,10 @@ function enqueueInfoToast(args) {
 /**
  * Approval and question toasts bypass the info queue so they are never delayed
  * by completion/error notifications. Info toasts are shown one at a time with
- * a short gap and duplicate pending entries are dropped.
+ * a short gap and duplicate pending entries are dropped. A pending approval
+ * does not hold the whole info queue: Windows stacks toasts independently, and
+ * holding it made completion/error notices from other conversations wait up to
+ * the approval's 60-second timeout.
  */
 function showToastProcess(args) {
   const isApproval = args.includes('-Approval')
@@ -458,6 +461,9 @@ export function apply(ctx) {
                 activeSessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
                 activeSessionFocused = body.focused === true
                 activeSessionAt = Date.now()
+                cleanExpiredOpenTokens()
+                scheduleActiveReevaluate()
+                armFreshTimer()
                 send(200, { ok: true })
                 return
               }
@@ -513,7 +519,111 @@ export function apply(ctx) {
   let port = 0
   let listening
   let disposed = false
-  const runningAgents = new Set()
+  const runningAgents = new Map()
+  // Approvals currently waiting in DSH's in-app dialog, keyed by a Symbol.
+  // Each entry remembers whether a reminder toast was already shown after the
+  // user left this session, so one departure reminds once.
+  const inAppPending = new Map()
+  // Approval toasts currently waiting for a button; entering the session they
+  // belong to withdraws the toast and lets the in-app dialog take over.
+  const toastApprovals = new Set()
+  let reevalTimer = null
+  let freshTimer = null
+
+  function scheduleActiveReevaluate() {
+    if (reevalTimer) clearTimeout(reevalTimer)
+    reevalTimer = setTimeout(() => {
+      reevalTimer = null
+      reevaluateActiveState()
+    }, 350)
+    if (reevalTimer && typeof reevalTimer.unref === 'function') reevalTimer.unref()
+  }
+
+  function armFreshTimer() {
+    if (freshTimer) clearTimeout(freshTimer)
+    freshTimer = setTimeout(() => {
+      freshTimer = null
+      reevaluateActiveState()
+    }, ACTIVE_SESSION_FRESH_MS + 250)
+    if (freshTimer && typeof freshTimer.unref === 'function') freshTimer.unref()
+  }
+
+  function showApprovalReminder(item) {
+    try {
+      if (disposed) return
+      cleanExpiredOpenTokens()
+      const token = randomBytes(16).toString('hex')
+      openTokens.set(token, { sessionId: item.sessionId, expiresAt: Date.now() + OPEN_TOKEN_MS })
+      listening.then((readyPort) => {
+        if (!readyPort || disposed) {
+          openTokens.delete(token)
+          return
+        }
+        showToast({
+          title: 'DSH 有待处理的审批',
+          body: item.body || '有一个审批请求等待处理',
+          tag: 'approval-remind-' + randomBytes(4).toString('hex'),
+          sessionTitle: item.sessionTitle || '',
+          openUri: `dshnotify://open?port=${readyPort}&token=${token}`,
+        })
+      })
+    } catch (_) {
+      /* best effort */
+    }
+  }
+
+  /**
+   * Re-decide pending approvals after the visible conversation / focus moved.
+   * - in-app approval: left its session (or window unfocused/stale) -> remind
+   *   once with a toast whose button opens the session (no allow/deny buttons:
+   *   the in-app dialog is still the answer surface).
+   * - toast approval: the user focused its session -> withdraw toast and let
+   *   the pending approval handler fall back to the in-app dialog.
+   */
+  function reevaluateActiveState() {
+    try {
+      const fresh = !!(activeSessionId && activeSessionFocused && Date.now() - activeSessionAt <= ACTIVE_SESSION_FRESH_MS)
+      const active = fresh ? String(activeSessionId) : ''
+      for (const [, item] of inAppPending) {
+        const onIt = active !== '' && String(item.sessionId) === active
+        if (onIt) {
+          item.reminded = false
+          continue
+        }
+        if (item.reminded) continue
+        item.reminded = true
+        showApprovalReminder(item)
+      }
+      if (active !== '') {
+        for (const item of Array.from(toastApprovals)) {
+          if (String(item.sessionId) === active) {
+            try {
+              item.cancel()
+            } catch (_) {
+              /* ignore */
+            }
+          }
+        }
+      }
+    } catch (_) {
+      /* never let routing state break notifications */
+    }
+  }
+
+  async function awaitInAppApproval(req, sessionId, next) {
+    const key = Symbol('approval')
+    inAppPending.set(key, {
+      sessionId,
+      body: approvalBody(req),
+      sessionTitle: sessionLabel(req?.agent),
+      reminded: false,
+    })
+    try {
+      return await next()
+    } finally {
+      inAppPending.delete(key)
+    }
+  }
 
 
 
@@ -632,6 +742,7 @@ export function apply(ctx) {
       const rid = randomBytes(8).toString('hex')
       const tag = `approval-${rid}`
       let timer
+      let ended = false
       function settle(value) {
         try {
           clearTimeout(timer)
@@ -641,6 +752,8 @@ export function apply(ctx) {
         resolve(value)
       }
       function cleanup(value) {
+        if (ended) return
+        ended = true
         if (pending.get(token) === entry) pending.delete(token)
         removeToast(tag)
         settle(value)
@@ -655,7 +768,7 @@ export function apply(ctx) {
       entry.timer = setTimeout(() => cleanup(null), APPROVAL_TIMEOUT_MS)
       pending.set(token, entry)
       listening.then((readyPort) => {
-        if (!readyPort || disposed) return cleanup(null)
+        if (ended || !readyPort || disposed) return cleanup(null)
         const base = `dshnotify://decision?port=${readyPort}&rid=${rid}&token=${token}`
         showToast({
           // The toast header already shows the brand name; no extra title text line.
@@ -695,26 +808,35 @@ export function apply(ctx) {
   ctx.on(
     'approval/request',
     async (req, next) => {
+      let requestSession
+      let active = false
       try {
-        const requestSession = req?.agent?.session?.header?.id
-        const active = isActiveConversation(requestSession)
+        requestSession = req?.agent?.session?.header?.id
+        active = isActiveConversation(requestSession)
         logHost('approval decision request=' + String(requestSession) + ' active=' + String(activeSessionId) + ' focused=' + String(activeSessionFocused) + ' action=' + (active ? 'in-app' : 'toast'))
-        if (isSubagentSession(req?.agent)) return await next()
-        if (active) return await next()
       } catch {
-        /* fall through to toast path */
+        active = false
       }
+      if (isSubagentSession(req?.agent)) return await next()
+      if (active) return await awaitInAppApproval(req, requestSession, next)
       const note = notifyApproval(req)
+      const record = { sessionId: requestSession, cancel: note.cancel }
+      toastApprovals.add(record)
       let outcome = null
       try {
         outcome = await note.promise
       } catch {
         outcome = null
+      } finally {
+        toastApprovals.delete(record)
       }
       if (outcome) {
         return outcome
       }
-      return await next()
+      // Toast timed out / was cancelled (e.g. the user focused this session)
+      // or could not be shown: compose the in-app dialog and track it so that
+      // leaving this session still produces a reminder toast.
+      return await awaitInAppApproval(req, requestSession, next)
     },
     { prepend: true },
   )
@@ -736,19 +858,24 @@ export function apply(ctx) {
     try {
       const agent = payload?.agent
       if (!agent) return
+      // Key by session id, not by the agent object: payloads for the same
+      // session may carry a fresh object, and object-keyed Sets leaked agents
+      // that never became idle.
+      const sessionId = agent?.session?.header?.id
+      const agentKey = sessionId ? String(sessionId) : agent
       if (payload.status === 'running') {
-        if (!isSubagentSession(agent)) runningAgents.add(agent)
+        if (!isSubagentSession(agent)) runningAgents.set(agentKey, Date.now())
         return
       }
       if (payload.status === 'idle') {
-        const wasRunning = runningAgents.delete(agent)
+        const wasRunning = runningAgents.delete(agentKey)
         if (!wasRunning || isSubagentSession(agent)) return
-        if (isActiveConversation(agent?.session?.header?.id)) return
+        if (isActiveConversation(sessionId)) return
         const label = sessionLabel(agent)
         showToast({
           title: 'DSH 任务完成',
           body: label ? `会话：${truncate(label, 60)}` : '当前会话已完成',
-          tag: 'done',
+          tag: 'done' + (sessionId ? '-' + String(sessionId) : ''),
           sessionTitle: label,
         })
       }
@@ -762,10 +889,11 @@ export function apply(ctx) {
       if (isSubagentSession(payload?.agent)) return
       if (isActiveConversation(payload?.agent?.session?.header?.id)) return
       const message = payload?.error?.message ?? payload?.error ?? '未知错误'
+      const sid = payload?.agent?.session?.header?.id
       showToast({
         title: 'DSH 出错了',
         body: truncate(message, 180),
-        tag: 'error',
+        tag: 'error' + (sid ? '-' + String(sid) : ''),
         sessionTitle: payload?.agent ? sessionLabel(payload.agent) : '',
       })
     } catch {
@@ -775,14 +903,44 @@ export function apply(ctx) {
 
   ctx.effect(() => () => {
     disposed = true
+    if (reevalTimer) {
+      clearTimeout(reevalTimer)
+      reevalTimer = null
+    }
+    if (freshTimer) {
+      clearTimeout(freshTimer)
+      freshTimer = null
+    }
     for (const [, entry] of pending) {
       try {
         clearTimeout(entry.timer)
       } catch {
         /* ignore */
       }
+      try {
+        removeToast(entry.tag)
+      } catch {
+        /* ignore */
+      }
+      try {
+        entry.resolve(null)
+      } catch {
+        /* ignore */
+      }
     }
     pending.clear()
+    toastApprovals.clear()
+    inAppPending.clear()
+    // Close SSE clients explicitly: their ping intervals are cleared by the
+    // close handler, and a re-enabled plugin must not broadcast to old pages.
+    for (const client of Array.from(sseClients)) {
+      sseClients.delete(client)
+      try {
+        client.end()
+      } catch {
+        /* ignore */
+      }
+    }
     try {
       server.close()
     } catch {

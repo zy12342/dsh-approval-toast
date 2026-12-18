@@ -1,6 +1,6 @@
 {
   "name": "dsh-approval-toast",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Windows desktop notifications for DeepSeek Harness: approve or reject an approval request straight from a toast notification while DSH is in the background; question alerts with a go-to button; turn completion and error notices; subagent sessions stay silent.",
   "type": "module",
   "main": "index.js",
@@ -25,7 +25,7 @@
   ],
   "engines": {
     "node": ">=18",
-    "dsh": ">=0.2.1-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.1-rc.1 <0.4.0-0"
   },
   "files": [
     "index.js",

@@ -10,55 +10,147 @@ window.__ModuleLoader__.load({
   id: 'dsh-approval-toast',
   factory(require) {
     const React = require('react');
+    const HEARTBEAT_MS = 20000;
     let currentSessionId = '';
     let clearTimer = null;
 
-    function post() {
-      const body = {
-        sessionId: currentSessionId || null,
-        focused: document.visibilityState === 'visible' && document.hasFocus(),
-      };
+    function sendActive(sessionId, focused, keepalive) {
       try {
         fetch('/desktop-notify/api/active', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ sessionId: sessionId || null, focused: !!focused }),
+          keepalive: !!keepalive,
         }).catch(() => {});
       } catch (_) {
         /* host route is best-effort */
       }
     }
 
-    function scheduleClear() {
+    function pageFocused() {
+      return document.visibilityState === 'visible' && document.hasFocus();
+    }
+
+    function post(forceUnfocused) {
+      sendActive(currentSessionId, !forceUnfocused && pageFocused(), !!forceUnfocused);
+    }
+
+    function scheduleClear(expected) {
       if (clearTimer) clearTimeout(clearTimer);
       clearTimer = setTimeout(() => {
         clearTimer = null;
+        // A newer reporter (or a different session) took over: leave it alone.
+        if (expected !== undefined && currentSessionId !== expected) return;
         currentSessionId = '';
-        post();
+        post(false);
       }, 300);
+    }
+
+    /**
+     * Prefer DSH's own definition of the conversation on screen: the session
+     * retained by the main view (sessions.list row.retainedBy.mainView > 0).
+     * This survives composer remounts, view tabs and the loading gap while a
+     * session is being opened, where a composer-dock reporter cannot see the
+     * conversation yet.
+     */
+    function startMainViewReporter(ctx) {
+      if (typeof document === 'undefined') return null;
+      let sessions;
+      try {
+        sessions = (typeof ctx.get === 'function' ? ctx.get('sessions') : undefined) || ctx.sessions;
+      } catch (_) {
+        sessions = undefined;
+      }
+      if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function' || typeof sessions.list.subscribe !== 'function') return null;
+
+      const activeId = () => {
+        try {
+          const snap = sessions.list.getSnapshot();
+          const byId = snap && snap.byId ? snap.byId : {};
+          for (const id of Object.keys(byId)) {
+            const row = byId[id];
+            if (row && row.retainedBy && (row.retainedBy.mainView || 0) > 0) return String(row.id || id);
+          }
+        } catch (_) {
+          /* ignore malformed snapshots */
+        }
+        return '';
+      };
+
+      let disposed = false;
+      const postNow = (keepalive) => {
+        if (disposed) return;
+        sendActive(activeId(), pageFocused(), keepalive);
+      };
+      const onWindow = () => postNow(false);
+      const onHide = () => {
+        try {
+          sendActive('', false, true);
+        } catch (_) {
+          /* ignore */
+        }
+      };
+
+      let unsubscribe = () => {};
+      try {
+        unsubscribe = sessions.list.subscribe(onWindow);
+      } catch (_) {
+        /* ignore */
+      }
+      window.addEventListener('focus', onWindow);
+      window.addEventListener('blur', onWindow);
+      window.addEventListener('pagehide', onHide);
+      window.addEventListener('pageshow', onWindow);
+      document.addEventListener('visibilitychange', onWindow);
+      const timer = setInterval(() => postNow(false), HEARTBEAT_MS);
+      postNow(false);
+
+      return () => {
+        disposed = true;
+        try {
+          unsubscribe();
+        } catch (_) {
+          /* ignore */
+        }
+        window.removeEventListener('focus', onWindow);
+        window.removeEventListener('blur', onWindow);
+        window.removeEventListener('pagehide', onHide);
+        window.removeEventListener('pageshow', onWindow);
+        document.removeEventListener('visibilitychange', onWindow);
+        clearInterval(timer);
+        sendActive('', false, true);
+      };
     }
 
     function ActiveSessionReporter(props) {
       const sessionId = (props && props.sessionId) || (props && props.scope && props.scope.sessionId);
       React.useEffect(() => {
         if (!sessionId) return () => {};
+        const sid = String(sessionId);
         if (clearTimer) {
           clearTimeout(clearTimer);
           clearTimer = null;
         }
-        currentSessionId = sessionId;
-        post();
-        const onWindow = () => post();
+        currentSessionId = sid;
+        post(false);
+        const onWindow = () => post(false);
+        const onHide = () => post(true);
         window.addEventListener('focus', onWindow);
         window.addEventListener('blur', onWindow);
+        window.addEventListener('pagehide', onHide);
+        window.addEventListener('pageshow', onWindow);
         document.addEventListener('visibilitychange', onWindow);
-        const timer = setInterval(post, 60000);
+        const timer = setInterval(() => post(false), HEARTBEAT_MS);
         return () => {
           window.removeEventListener('focus', onWindow);
           window.removeEventListener('blur', onWindow);
+          window.removeEventListener('pagehide', onHide);
+          window.removeEventListener('pageshow', onWindow);
           document.removeEventListener('visibilitychange', onWindow);
           clearInterval(timer);
-          scheduleClear();
+          // Only the still-current reporter may clear: a late cleanup must not
+          // wipe the session a newer reporter already reported.
+          if (currentSessionId === sid) scheduleClear(sid);
         };
       }, [sessionId]);
       return null;
@@ -96,11 +188,28 @@ window.__ModuleLoader__.load({
       };
     }
 
+    function hasMainViewSource(ctx) {
+      try {
+        const sessions = (typeof ctx.get === 'function' ? ctx.get('sessions') : undefined) || ctx.sessions;
+        return !!(sessions && sessions.list && typeof sessions.list.getSnapshot === 'function' && typeof sessions.list.subscribe === 'function');
+      } catch (_) {
+        return false;
+      }
+    }
+
     function apply(ctx) {
       try {
         ctx.effect(() => connectOpenEvents(ctx), 'desktop-notify: open-session events');
       } catch (error) {
         console.error('[desktop-notify] open-session events failed', error);
+      }
+      if (hasMainViewSource(ctx)) {
+        try {
+          ctx.effect(() => startMainViewReporter(ctx), 'desktop-notify: main-view active reporter');
+          return;
+        } catch (error) {
+          console.error('[desktop-notify] main-view reporter failed; falling back to composer dock', error);
+        }
       }
       try {
         ctx.slots.inject('conversation.composer.dock', () =>

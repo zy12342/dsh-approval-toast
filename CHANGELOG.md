@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 — 2026-12-18
+
+- 审批提醒会随对话切换与焦点变化重新判断：进入应用内的审批在切走或失焦后补一条「DSH 有待处理的审批」提醒 toast（「去处理」跳回会话）；toast 仍未答时切进对应会话会撤回 toast 并改走应用内审批。
+- 当前对话改由 DSH 的 `sessions.list` 中 `retainedBy.mainView` 的会话 id 上报（与 DSH 自己判断正在看的会话同源）；composer dock 仅作旧版 fallback。修复 dock cleanup 迟到时清空新会话的问题。
+- 窗口关闭 / 隐藏时用 `pagehide` + keepalive 把 `focused` 置为 false；心跳 60s → 20s，Host 的 active 新鲜度 5 分钟 → 60s，避免界面已关仍被当作“正在看”而漏通知。
+- 审批 toast 未决时不再阻塞其它对话的完成 / 出错通知队列。
+- 插件重载时关闭 SSE 连接、清理 pending 与计时器；完成 / 出错通知按 session id 去重与归类。
+- 放宽 `engines.dsh` 到 `>=0.2.1-rc.1 <0.4.0-0`，兼容 DSH 0.3.0-rc.4。
+
 ## 1.0.5 — 2026-12-06（安全）
 
 - Host Web 路由加同源校验（`Sec-Fetch-Site` + `Origin`）：其他网页无法修改 active session 或订阅 open-session 事件；审批按钮的一次性 token 机制不变。
