@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）的 Windows 桌面通知插件：审批请求可以直�
 
 A Windows toast plugin for DeepSeek Harness: approve or reject a pending tool approval straight from the notification.
 
-Windows only · DSH 0.2.1+ · 零依赖
+Windows only · DSH 0.2.1–0.3.x · 零依赖
 
 ## Screenshots
 
@@ -16,6 +16,14 @@ Windows only · DSH 0.2.1+ · 零依赖
 ## Quick answer
 
 **Desktop notifications for DeepSeek Harness approvals.** Keep DSH in the background and a Windows toast appears when a tool call needs permission — click **Allow once** or **Deny** in the notification, no app switch. It also sends **question alerts** with a *go to* button, **turn completion** and **error** notices, and stays silent for subagent sessions.
+
+## What's new in 1.0.6
+
+- **Reminders follow conversation switches** — an approval pending in the in-app dialog that you leave (or blur/minimize away from) now sends a **「DSH 有待处理的审批」** reminder toast with **「去处理」** to jump back. If an approval toast is waiting and you enter its conversation, the toast is withdrawn and the in-app dialog takes over.
+- **Current conversation** now comes from DSH's main-view session (`retainedBy.mainView`); blur/minimize/close is reported immediately (60s freshness is only the fallback for lost signals).
+- Pending approvals no longer block completion/error toasts; reload cleanup fixed; **DSH 0.3.0-rc.4** is supported.
+
+中文：切走对话后，未处理的应用内审批会补一条提醒通知（点「去处理」回来）；审批通知等待时切进对应对话，会撤回通知并改用应用内审批。当前对话改用 DSH 主视图会话，失焦/最小化/关闭即时上报（60 秒仅作心跳兜底）。
 
 ## When to use it
 
@@ -28,12 +36,12 @@ Windows only · DSH 0.2.1+ · 零依赖
 
 - **通知上审批**：DSH 不在前台时弹 Windows 通知，通知上直接点「允许一次 / 拒绝」，点完立即生效
 - **前台不打扰**：当前对话就在前台时不弹通知，改用应用内审批框
-- **多对话**：其他没打开的对话需要授权时照常通知
+- **多对话**：其他没打开的对话需要授权时照常通知；已进入应用内审批后切走 / 失焦，会补一条「DSH 有待处理的审批」提醒（点「去处理」跳回）；通知待答时切进对应对话则撤回通知、改用应用内框
 - **完成 / 出错通知**：任务完成或出错时弹通知
 - **提问提醒**：Agent 提问时弹通知，点「去处理」直接跳到提问所在对话
 - **子代理静默**：子代理 / 子会话的授权、完成、错误都不弹桌面通知（授权只走应用内）
-- **逐条显示**：多条通知按顺序逐条弹出；审批通知会等你点「允许一次 / 拒绝」后再显示下一条
-- **60 秒回落**：通知长时间无人处理会自动撤回，回落到应用内审批框
+- **通知顺序**：普通通知逐条显示；审批 / 提问通知立即弹出，不排队等审批结果
+- **60 秒回落**：审批通知 60 秒未处理会自动撤回，回落到应用内审批框
 
 ## 通知长什么样
 
@@ -54,7 +62,7 @@ dsh plugin --profile <profile> add dsh-approval-toast
 ## 要求
 
 - Windows 10 / Windows 11
-- DeepSeek Harness 0.2.1 及以上
+- DeepSeek Harness 0.2.1–0.3.x（已在 0.3.0-rc.4 验证）
 - 不需要管理员权限，只写当前用户注册表
 
 ## 安全说明
@@ -75,6 +83,8 @@ dsh plugin --profile <profile> add dsh-approval-toast
 - 仅 Windows；其他系统不会弹通知，审批会自动回落应用内
 - 通知横幅能显示几行由 Windows 决定；专注助手 / 免打扰可能拦截通知
 - 点击通知按钮会拉起一次 PowerShell，约 0.5~1 秒延迟
+- 审批的提醒会跟随对话 / 焦点变化；**提问提醒仍按到达时判断**，当前对话里到达的提问不会补提醒
+- 窗口失焦 / 最小化 / 关闭会立即上报；20 秒心跳、60 秒新鲜度只是信号丢失时的兜底
 
 ## FAQ
 
