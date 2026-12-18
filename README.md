@@ -7,6 +7,8 @@ A Windows toast plugin for DeepSeek Harness: approve or reject a pending tool ap
 
 Windows only · DSH 0.2.1–0.3.x · 零依赖
 
+[![GitHub stars](https://img.shields.io/github/stars/zy12342/dsh-approval-toast?style=social)](https://github.com/zy12342/dsh-approval-toast/stargazers) [![npm downloads](https://img.shields.io/npm/dm/dsh-approval-toast)](https://www.npmjs.com/package/dsh-approval-toast)
+
 ## Screenshots
 
 ![Screenshot: approval toast with Allow once / Deny buttons](assets/screenshots/approval.png)
@@ -108,6 +110,12 @@ No: zero dependencies, no telemetry. It registers a local `dshnotify://` protoco
 - **会提醒哪些事情？** 审批请求、提问提醒（可点「去处理」跳转到提问所在对话）、任务完成、出错；子代理会话不提醒，当前正在看的对话走应用内。
 - **其他系统能用吗？** 仅 Windows 10 / 11；其他系统审批回落到应用内。
 - **会不会上传数据？** 不会：零依赖、无遥测，只注册本地协议和 127.0.0.1 的一次性 token 接口。
+
+## Star this plugin
+
+If it saves you a few tab switches, a ⭐ on [GitHub](https://github.com/zy12342/dsh-approval-toast) helps other DSH users find it.
+
+如果它帮你省了几次切窗口，欢迎在 [GitHub](https://github.com/zy12342/dsh-approval-toast) 点个 ⭐，让更多 DSH 用户找到它。
 
 ## License
 

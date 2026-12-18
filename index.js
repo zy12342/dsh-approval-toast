@@ -41,6 +41,9 @@ const LOGO_ICO = join(PLUGIN_DIR, 'assets', 'icon.ico')
 const HERO_PATH = join(PLUGIN_DIR, 'assets', 'hero.jpg')
 const APPROVAL_TIMEOUT_MS = 60000
 const ACTIVE_SESSION_FRESH_MS = 60 * 1000
+// Brief focus blips (clicking a notification, alt-tabbing and back) are not
+// "leaving the conversation". Wait this long before showing a reminder.
+const REMINDER_GRACE_MS = 1500
 
 // Reported by the client reporter (composer dock) so we never have to guess the
 // active conversation from the window title. Empty/false means "unknown", which
@@ -48,6 +51,8 @@ const ACTIVE_SESSION_FRESH_MS = 60 * 1000
 let activeSessionId = ''
 let activeSessionFocused = false
 let activeSessionAt = 0
+// When the last real state change happened (not merely a heartbeat / same-state POST).
+let activeStateChangedAt = 0
 
 let openRequest = null
 let openSeq = 0
@@ -471,6 +476,7 @@ export function apply(ctx) {
                 activeSessionFocused = body.focused === true
                 activeSessionAt = Date.now()
                 if (prevSessionId !== activeSessionId || prevFocused !== activeSessionFocused) {
+                  activeStateChangedAt = activeSessionAt
                   logHost('active session=' + String(activeSessionId) + ' focused=' + String(activeSessionFocused))
                 }
                 cleanExpiredOpenTokens()
@@ -568,12 +574,12 @@ export function apply(ctx) {
   let reevalTimer = null
   let freshTimer = null
 
-  function scheduleActiveReevaluate() {
+  function scheduleActiveReevaluate(delay = 350) {
     if (reevalTimer) clearTimeout(reevalTimer)
     reevalTimer = setTimeout(() => {
       reevalTimer = null
       reevaluateActiveState()
-    }, 350)
+    }, delay)
     if (reevalTimer && typeof reevalTimer.unref === 'function') reevalTimer.unref()
   }
 
@@ -588,20 +594,23 @@ export function apply(ctx) {
 
   function showApprovalReminder(item) {
     try {
-      if (disposed) return
+      if (disposed || item.done) return
       logHost('approval reminder session=' + String(item.sessionId))
       cleanExpiredOpenTokens()
       const token = randomBytes(16).toString('hex')
+      const tag = 'approval-remind-' + randomBytes(4).toString('hex')
+      item.reminderTag = tag
       openTokens.set(token, { sessionId: item.sessionId, expiresAt: Date.now() + OPEN_TOKEN_MS })
       listening.then((readyPort) => {
-        if (!readyPort || disposed) {
+        if (!readyPort || disposed || item.done) {
           openTokens.delete(token)
+          if (item.reminderTag === tag) item.reminderTag = ''
           return
         }
         showToast({
           title: 'DSH 有待处理的审批',
           body: item.body || '有一个审批请求等待处理',
-          tag: 'approval-remind-' + randomBytes(4).toString('hex'),
+          tag,
           sessionTitle: item.sessionTitle || '',
           openUri: `dshnotify://open?port=${readyPort}&token=${token}`,
         })
@@ -623,15 +632,35 @@ export function apply(ctx) {
     try {
       const fresh = !!(activeSessionId && activeSessionFocused && Date.now() - activeSessionAt <= ACTIVE_SESSION_FRESH_MS)
       const active = fresh ? String(activeSessionId) : ''
+      const awaySince = activeStateChangedAt || activeSessionAt
+      let deferred = false
       for (const [, item] of inAppPending) {
         const onIt = active !== '' && String(item.sessionId) === active
         if (onIt) {
           item.reminded = false
+          if (item.reminderTag) {
+            try {
+              removeToast(item.reminderTag)
+            } catch (_) {
+              /* ignore */
+            }
+            item.reminderTag = ''
+          }
           continue
         }
         if (item.reminded) continue
+        // Clicking a Windows toast briefly takes focus away from DSH. Do not
+        // treat such a blip as "left the conversation": wait until the away
+        // state has lasted REMINDER_GRACE_MS.
+        if (awaySince && Date.now() - awaySince < REMINDER_GRACE_MS) {
+          deferred = true
+          continue
+        }
         item.reminded = true
         showApprovalReminder(item)
+      }
+      if (deferred) {
+        scheduleActiveReevaluate(Math.max(50, REMINDER_GRACE_MS - (Date.now() - awaySince) + 30))
       }
       if (active !== '') {
         for (const item of Array.from(toastApprovals)) {
@@ -652,15 +681,27 @@ export function apply(ctx) {
 
   async function awaitInAppApproval(req, sessionId, next) {
     const key = Symbol('approval')
-    inAppPending.set(key, {
+    const item = {
       sessionId,
       body: approvalBody(req),
       sessionTitle: sessionLabel(req?.agent),
       reminded: false,
-    })
+      reminderTag: '',
+      done: false,
+    }
+    inAppPending.set(key, item)
     try {
       return await next()
     } finally {
+      item.done = true
+      if (item.reminderTag) {
+        try {
+          removeToast(item.reminderTag)
+        } catch (_) {
+          /* ignore */
+        }
+        item.reminderTag = ''
+      }
       inAppPending.delete(key)
     }
   }
@@ -974,6 +1015,16 @@ export function apply(ctx) {
     }
     pending.clear()
     toastApprovals.clear()
+    for (const [, item] of inAppPending) {
+      item.done = true
+      if (item.reminderTag) {
+        try {
+          removeToast(item.reminderTag)
+        } catch (_) {
+          /* ignore */
+        }
+      }
+    }
     inAppPending.clear()
     // Close SSE clients explicitly: their ping intervals are cleared by the
     // close handler, and a re-enabled plugin must not broadcast to old pages.
