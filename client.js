@@ -63,26 +63,41 @@ window.__ModuleLoader__.load({
       }
       if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function' || typeof sessions.list.subscribe !== 'function') return null;
 
-      const activeId = () => {
+      let currentId = '';
+      const readActive = () => {
         try {
           const snap = sessions.list.getSnapshot();
           const byId = snap && snap.byId ? snap.byId : {};
+          const ids = [];
           for (const id of Object.keys(byId)) {
             const row = byId[id];
-            if (row && row.retainedBy && (row.retainedBy.mainView || 0) > 0) return String(row.id || id);
+            if (row && row.retainedBy && (row.retainedBy.mainView || 0) > 0) ids.push(String(row.id || id));
           }
+          // During a main-view handoff both the old and the new session can be
+          // retained for a moment. Keep the last settled id instead of
+          // flip-flopping between the two (which briefly mis-routed approvals).
+          if (ids.length > 1) return null;
+          return ids[0] || '';
         } catch (_) {
-          /* ignore malformed snapshots */
+          return null;
         }
-        return '';
       };
 
       let disposed = false;
       const postNow = (keepalive) => {
         if (disposed) return;
-        sendActive(activeId(), pageFocused(), keepalive);
+        sendActive(currentId, pageFocused(), keepalive);
       };
       const onWindow = () => postNow(false);
+      const onList = () => {
+        if (disposed) return;
+        const next = readActive();
+        // sessions.list changes for all sorts of reasons; only report when the
+        // main-view session actually changed (the 20s heartbeat covers state).
+        if (next === null || next === currentId) return;
+        currentId = next;
+        postNow(false);
+      };
       const onHide = () => {
         try {
           sendActive('', false, true);
@@ -91,9 +106,11 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const initialId = readActive();
+      currentId = initialId === null ? '' : initialId;
       let unsubscribe = () => {};
       try {
-        unsubscribe = sessions.list.subscribe(onWindow);
+        unsubscribe = sessions.list.subscribe(onList);
       } catch (_) {
         /* ignore */
       }

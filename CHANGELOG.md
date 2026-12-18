@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.9 — 2026-12-18
+
+- 减少 `sessions.list` 快照变化触发的大量无谓 `/active` 上报（只有 mainView 会话真变了才发）；主视图切换瞬间若同时有两个 `mainView` 标记，保持上一个已确认的会话、不再来回抖动。
+
 ## 1.0.8 — 2026-12-18
 
 - 修复「去处理」通知按钮不跳转：DSH 0.3 下浏览器 `/events` SSE 请求到不了 Host 路由（Host 收不到连接）。改为 **1 秒轮询** `/desktop-notify/api/open-request`，打开后 `/open-ack`；Host 仍保留原 SSE 广播。点击「去处理」后约 1–2 秒切到对应对话并前置窗口。
