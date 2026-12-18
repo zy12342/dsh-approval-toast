@@ -458,9 +458,14 @@ export function apply(ctx) {
               }
               if (url.pathname.endsWith('/active') && req.method === 'POST') {
                 const body = await readJsonBody(req)
+                const prevSessionId = activeSessionId
+                const prevFocused = activeSessionFocused
                 activeSessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
                 activeSessionFocused = body.focused === true
                 activeSessionAt = Date.now()
+                if (prevSessionId !== activeSessionId || prevFocused !== activeSessionFocused) {
+                  logHost('active session=' + String(activeSessionId) + ' focused=' + String(activeSessionFocused))
+                }
                 cleanExpiredOpenTokens()
                 scheduleActiveReevaluate()
                 armFreshTimer()
@@ -551,6 +556,7 @@ export function apply(ctx) {
   function showApprovalReminder(item) {
     try {
       if (disposed) return
+      logHost('approval reminder session=' + String(item.sessionId))
       cleanExpiredOpenTokens()
       const token = randomBytes(16).toString('hex')
       openTokens.set(token, { sessionId: item.sessionId, expiresAt: Date.now() + OPEN_TOKEN_MS })
@@ -598,6 +604,7 @@ export function apply(ctx) {
         for (const item of Array.from(toastApprovals)) {
           if (String(item.sessionId) === active) {
             try {
+              logHost('approval toast withdrawn for active session=' + active)
               item.cancel()
             } catch (_) {
               /* ignore */
