@@ -20,12 +20,12 @@ Windows only · DSH 0.2.1–0.3.x · 零依赖
 ## What's new in 1.0.6
 
 - **Reminders follow conversation switches** — an approval pending in the in-app dialog that you leave (or blur/minimize away from) now sends a **「DSH 有待处理的审批」** reminder toast with **「去处理」** to jump back. If an approval toast is waiting and you enter its conversation, the toast is withdrawn and the in-app dialog takes over.
-- **Current conversation** now comes from DSH's main-view session (`retainedBy.mainView`); blur/minimize/close is reported immediately (60s freshness is only the fallback for lost signals).
-- Pending approvals no longer block completion/error toasts; reload cleanup fixed; **DSH 0.3.0-rc.4** is supported.
+- **Current conversation** is recognised more reliably — switching conversations or leaving the window (blur / minimize / close) takes effect immediately; a short timeout only covers a lost signal.
+- Pending approvals no longer delay completion/error toasts; **DSH 0.3.0-rc.4** is supported.
 
-中文：切走对话后，未处理的应用内审批会补一条提醒通知（点「去处理」回来）；审批通知等待时切进对应对话，会撤回通知并改用应用内审批。当前对话改用 DSH 主视图会话，失焦/最小化/关闭即时上报（60 秒仅作心跳兜底）。
+中文：切走对话后，未处理的应用内审批会补一条提醒通知（点「去处理」回来）；审批通知等待时切进对应对话，会撤回通知并改用应用内审批。当前对话的识别更可靠：切换对话或离开窗口（失焦 / 最小化 / 关闭）会立即生效，短超时只在信号丢失时兜底。
 
-**1.0.8 fix：** clicking **去处理** now really switches to that conversation — the open hint uses a 1-second poll instead of SSE (which no longer reached the host on DSH 0.3). 中文：修好了点「去处理」不跳转的问题，约 1–2 秒内切到对应对话。
+**1.0.8 fix：** clicking **去处理** now switches to that conversation and brings DSH to the front (usually within 1–2 seconds). 中文：点「去处理」现在会切到对应对话并前置窗口（通常 1–2 秒）。
 
 ## When to use it
 
@@ -86,7 +86,7 @@ dsh plugin --profile <profile> add dsh-approval-toast
 - 通知横幅能显示几行由 Windows 决定；专注助手 / 免打扰可能拦截通知
 - 点击通知按钮会拉起一次 PowerShell，约 0.5~1 秒延迟
 - 审批的提醒会跟随对话 / 焦点变化；**提问提醒仍按到达时判断**，当前对话里到达的提问不会补提醒
-- 窗口失焦 / 最小化 / 关闭会立即上报；20 秒心跳、60 秒新鲜度只是信号丢失时的兜底
+- 窗口失焦 / 最小化 / 关闭后很快按「离开」处理；极端情况下最多约 1 分钟才会被判定为离开
 
 ## FAQ
 
