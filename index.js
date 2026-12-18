@@ -49,6 +49,10 @@ let activeSessionId = ''
 let activeSessionFocused = false
 let activeSessionAt = 0
 
+let openRequest = null
+let openSeq = 0
+let openPollLogged = false
+
 const OPEN_TOKEN_MS = 10 * 60 * 1000
 const openTokens = new Map()
 const sseClients = new Set()
@@ -448,6 +452,9 @@ export function apply(ctx) {
           handler: async (req, res) => {
             try {
               const url = new URL(req.url || '/', 'http://desktop-notify.internal')
+              if (url.pathname.endsWith('/events')) {
+                logHost('events request method=' + req.method + ' site=' + String(req.headers['sec-fetch-site'] || '') + ' origin=' + String(req.headers.origin || '') + ' cookie=' + (req.headers.cookie ? 'yes' : 'no'))
+              }
               const send = (status, value) => {
                 res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
                 res.end(JSON.stringify(value))
@@ -480,6 +487,7 @@ export function apply(ctx) {
                 })
                 res.write('retry: 3000\n\n')
                 sseClients.add(res)
+                logHost('sse connect clients=' + sseClients.size)
                 const ping = setInterval(() => {
                   try {
                     res.write(': ping\n\n')
@@ -487,9 +495,13 @@ export function apply(ctx) {
                     /* ignore */
                   }
                 }, 25000)
+                let closed = false
                 const cleanup = () => {
+                  if (closed) return
+                  closed = true
                   clearInterval(ping)
                   sseClients.delete(res)
+                  logHost('sse close clients=' + sseClients.size)
                 }
                 req.on('close', cleanup)
                 res.on('close', cleanup)
@@ -497,6 +509,27 @@ export function apply(ctx) {
               }
               if (url.pathname.endsWith('/active') && req.method === 'GET') {
                 send(200, { ok: true, sessionId: activeSessionId, focused: activeSessionFocused, updatedAt: activeSessionAt })
+                return
+              }
+              if (url.pathname.endsWith('/open-request') && req.method === 'GET') {
+                if (openRequest && Date.now() - openRequest.at > OPEN_TOKEN_MS) openRequest = null
+                if (!openPollLogged) {
+                  openPollLogged = true
+                  logHost('open poll active')
+                }
+                send(200, { ok: true, request: openRequest })
+                return
+              }
+              if (url.pathname.endsWith('/open-ack') && req.method === 'POST') {
+                let body
+                try {
+                  body = await readJsonBody(req)
+                } catch {
+                  send(400, { ok: false, error: 'bad body' })
+                  return
+                }
+                if (openRequest && openRequest.id === Number(body && body.id)) openRequest = null
+                send(200, { ok: true })
                 return
               }
               send(404, { ok: false, error: 'not found' })
@@ -647,11 +680,14 @@ export function apply(ctx) {
         const token = url.searchParams.get('token') || ''
         const entry = openTokens.get(token)
         if (!entry || entry.expiresAt <= Date.now()) {
+          logHost('open token invalid or expired')
           response.writeHead(410, { 'content-type': 'text/plain; charset=utf-8' })
           response.end('expired')
           return
         }
         openTokens.delete(token)
+        openRequest = { id: ++openSeq, sessionId: String(entry.sessionId), at: Date.now() }
+        logHost('open session=' + String(entry.sessionId) + ' sse=' + sseClients.size)
         broadcastOpenSession(entry.sessionId)
         response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('ok')
@@ -910,6 +946,7 @@ export function apply(ctx) {
 
   ctx.effect(() => () => {
     disposed = true
+    openRequest = null
     if (reevalTimer) {
       clearTimeout(reevalTimer)
       reevalTimer = null

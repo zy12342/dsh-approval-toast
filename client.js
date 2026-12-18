@@ -156,35 +156,59 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    function connectOpenEvents(ctx) {
-      if (typeof EventSource !== 'function') return () => {};
-      let source;
-      try {
-        source = new EventSource('/desktop-notify/api/events');
-      } catch (_) {
-        return () => {};
-      }
-      source.onmessage = (event) => {
+    /**
+     * Open-session hints are delivered by polling, not EventSource: in DSH
+     * 0.3 the /events SSE connection no longer reached the host handler, so the
+     * "去处理" button did nothing. The host keeps one pending open request;
+     * this loop opens it and acknowledges, then idles until the next click.
+     */
+    function connectOpenPoll(ctx) {
+      if (typeof fetch !== 'function') return () => {};
+      let stopped = false;
+      let inFlight = false;
+      let lastId = 0;
+      const openSession = (sessionId) => {
+        const workspace = (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined) || ctx.uiWorkspace;
+        if (workspace && typeof workspace.openSession === 'function') workspace.openSession(sessionId);
         try {
-          const data = JSON.parse(event.data || '{}');
-          if (!data || data.type !== 'open-session' || typeof data.sessionId !== 'string') return;
-          const workspace = (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined) || ctx.uiWorkspace;
-          if (workspace && typeof workspace.openSession === 'function') workspace.openSession(data.sessionId);
-          try {
-            window.focus();
-          } catch (_) {
-            /* focus is best-effort */
-          }
+          window.focus();
         } catch (_) {
-          /* ignore malformed events */
+          /* focus is best-effort */
         }
       };
-      return () => {
+      const poll = async () => {
+        if (stopped || inFlight) return;
+        inFlight = true;
         try {
-          source.close();
+          const res = await fetch('/desktop-notify/api/open-request', { cache: 'no-store' });
+          if (res && res.ok) {
+            const data = await res.json();
+            const req = data && data.request;
+            if (req && typeof req.id === 'number' && req.id > lastId) {
+              lastId = req.id;
+              if (typeof req.sessionId === 'string' && req.sessionId) openSession(req.sessionId);
+              try {
+                await fetch('/desktop-notify/api/open-ack', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ id: req.id }),
+                });
+              } catch (_) {
+                /* the next poll may retry the ack */
+              }
+            }
+          }
         } catch (_) {
-          /* ignore */
+          /* retry on the next tick */
+        } finally {
+          inFlight = false;
         }
+      };
+      const timer = setInterval(poll, 1000);
+      poll();
+      return () => {
+        stopped = true;
+        clearInterval(timer);
       };
     }
 
@@ -199,9 +223,9 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       try {
-        ctx.effect(() => connectOpenEvents(ctx), 'desktop-notify: open-session events');
+        ctx.effect(() => connectOpenPoll(ctx), 'desktop-notify: open-session poll');
       } catch (error) {
-        console.error('[desktop-notify] open-session events failed', error);
+        console.error('[desktop-notify] open-session poll failed', error);
       }
       if (hasMainViewSource(ctx)) {
         try {

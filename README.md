@@ -25,6 +25,8 @@ Windows only · DSH 0.2.1–0.3.x · 零依赖
 
 中文：切走对话后，未处理的应用内审批会补一条提醒通知（点「去处理」回来）；审批通知等待时切进对应对话，会撤回通知并改用应用内审批。当前对话改用 DSH 主视图会话，失焦/最小化/关闭即时上报（60 秒仅作心跳兜底）。
 
+**1.0.8 fix：** clicking **去处理** now really switches to that conversation — the open hint uses a 1-second poll instead of SSE (which no longer reached the host on DSH 0.3). 中文：修好了点「去处理」不跳转的问题，约 1–2 秒内切到对应对话。
+
 ## When to use it
 
 - You want to **approve or reject DSH requests from a Windows notification** instead of switching back to the app.

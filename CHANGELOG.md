@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.8 — 2026-12-18
+
+- 修复「去处理」通知按钮不跳转：DSH 0.3 下浏览器 `/events` SSE 请求到不了 Host 路由（Host 收不到连接）。改为 **1 秒轮询** `/desktop-notify/api/open-request`，打开后 `/open-ack`；Host 仍保留原 SSE 广播。点击「去处理」后约 1–2 秒切到对应对话并前置窗口。
+- 增加诊断日志：`host open poll active`、`host open session=…`、`sse connect/close`。
+
 ## 1.0.7 — 2026-12-18（纯文档）
 
 - README 补 1.0.6 的行为说明并核对旧文案（DSH 版本范围、通知顺序、60 秒回落、动态提醒、已知限制）；代码与 1.0.6 完全一致。
